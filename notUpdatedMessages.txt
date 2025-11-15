@@ -1,0 +1,5 @@
+did not update west-ham-united-v-newcastle-united in section LONGSIDE UPPER TIER for 2 Seated Together from 82.7 to because minimum is 75|||1762017884682
+did not update west-ham-united-v-newcastle-united in section SHORTSIDE LOWER TIER for 2 Seated Together from 90 to because minimum is 90|||1762017884682
+did not update tottenham-hotspur-v-fc-copenhagen in section LONGSIDE UPPER TIER for 4 Seated Together from 59.2 to because minimum is 59|||1762017884682
+did not update west-ham-united-v-newcastle-united in section SHORTSIDE UPPER TIER for 2 Seated Together from 115.4 to because minimum is 72|||1762017884682
+did not update tottenham-hotspur-v-fc-copenhagen in section 122 - LONGSIDE LOWER TIER for 2 Seated Together from 91.8 to because minimum is 90|||1762017884682
