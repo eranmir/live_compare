@@ -1,12 +1,20 @@
 {
   "scripts": {
-    "start": "node livefootball.js"
+    "start": "node livefootball.js",
+    "admin": "node live-admin/admin-server.js",
+    "create": "node createListings.js",
+    "update": "node sheetUpdate.js"
   },
   "dependencies": {
     "axios": "1.8.2",
+    "cheerio": "^1.2.0",
     "fs": "^0.0.1-security",
+    "googleapis": "^171.4.0",
     "https-proxy-agent": "^7.0.6",
+    "imap": "^0.8.19",
+    "mailparser": "^3.9.6",
     "path": "^0.12.7",
-    "telegraf": "^4.16.3"
+    "telegraf": "^4.16.3",
+    "xlsx": "^0.18.5"
   }
 }

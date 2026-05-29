@@ -1,5 +1,30 @@
-did not update west-ham-united-v-newcastle-united in section LONGSIDE UPPER TIER for 2 Seated Together from 82.7 to because minimum is 75|||1762017884682
-did not update west-ham-united-v-newcastle-united in section SHORTSIDE LOWER TIER for 2 Seated Together from 90 to because minimum is 90|||1762017884682
-did not update tottenham-hotspur-v-fc-copenhagen in section LONGSIDE UPPER TIER for 4 Seated Together from 59.2 to because minimum is 59|||1762017884682
-did not update west-ham-united-v-newcastle-united in section SHORTSIDE UPPER TIER for 2 Seated Together from 115.4 to because minimum is 72|||1762017884682
-did not update tottenham-hotspur-v-fc-copenhagen in section 122 - LONGSIDE LOWER TIER for 2 Seated Together from 91.8 to because minimum is 90|||1762017884682
+did not update newcastle-united-v-tottenham-hotspur in section AWAY SECTION for 2 Seated Together from 154 to because minimum is 150|||1764622170965
+did not update as-roma-v-genoa in section TRIBUNA TEVERE for 2 Seated Together from 79 to because minimum is 74|||1764622170965
+did not update manchester-united-v-west-ham-united in section SIR BOBBY CHARLTON STAND for 2 Seated Together from 1000 to because minimum is 196|||1764622170965
+did not update newcastle-united-v-tottenham-hotspur in section AWAY SECTION for 4 Seated Together from 175.2 to because minimum is 175|||1764622170965
+did not update bournemouth-v-chelsea in section AWAY SECTION for 2 Seated Together from 325 to because minimum is 325|||1764622170965
+did not update brighton-&-hove-albion-v-aston-villa in section LONGSIDE LOWER TIER for 2 Seated Together from 149.8 to because minimum is 148|||1764622170965
+did not update chelsea-v-bournemouth in section WEST STAND LOWER for 2 Seated Together from 400 to because minimum is 250|||1764622170965
+did not update leeds-united-v-chelsea in section VIP - HOSPITALITY for 2 Seated Together from 1500 to because minimum is 1000|||1764622170965
+did not update crystal-palace-v-fulham in section SHORTSIDE for 2 Seated Together from 96.4 to because minimum is 90|||1764622170965
+did not update liverpool-v-sunderland in section LONGSIDE LOWER for 4 Seated Together from 2000 to because minimum is 800|||1764622170965
+did not update liverpool-v-sunderland in section LONGSIDE HOSPITALITY for 2 Seated Together from 1000 to because minimum is 500|||1764622170965
+did not update manchester-united-v-wolverhampton-wanderers in section SIR BOBBY CHARLTON STAND for 2 Seated Together from 1000 to because minimum is 200|||1764622170965
+did not update chelsea-v-bournemouth in section WEST STAND LOWER for 2 Seated Together from 500 to because minimum is 296|||1764622170965
+did not update west-ham-united-v-aston-villa in section LONGSIDE UPPER TIER for 2 Seated Together from 70.8 to because minimum is 70|||1764623731103
+did not update newcastle-united-v-chelsea in section AWAY SECTION for 2 Seated Together from 188 to because minimum is 175|||1764623731103
+did not update crystal-palace-v-manchester-city in section AWAY SECTION for 2 Seated Together from 200 to because minimum is 200|||1764623731103
+did not update as-roma-v-como in section TRIBUNA TEVERE for 2 Seated Together from 79 to because minimum is 74|||1764623731103
+did not update manchester-united-v-bournemouth in section SIR BOBBY CHARLTON STAND for 2 Seated Together from 1000 to because minimum is 200|||1764623731103
+did not update west-ham-united-v-aston-villa in section SHORTSIDE UPPER TIER for 2 Seated Together from 72.2 to because minimum is 70|||1764623731103
+did not update manchester-united-v-bournemouth in section AWAY SECTION for 2 Seated Together from 500 to because minimum is 300|||1764623731103
+did not update west-ham-united-v-aston-villa in section SHORTSIDE LOWER TIER for 2 Seated Together from 121.9 to because minimum is 100|||1764623731103
+did not update Fulham vs Manchester City in section RIVERSIDE STAND LOWER for 1 Seated Together from 9999 to because minimum is 9999|||1764675698935
+did not update Leeds United vs Chelsea in section VIP - HOSPITALITY for 2 Seated Together from 1500 to because minimum is 1000|||1764675698935
+did not update Newcastle United vs Tottenham Hotspur in section AWAY SECTION for 2 Seated Together from 154 to because minimum is 150|||1764675698935
+did not update Brighton & Hove Albion vs Aston Villa in section LONGSIDE LOWER TIER for 2 Seated Together from 149.8 to because minimum is 148|||1764675698935
+did not update Manchester United vs West Ham United in section SIR BOBBY CHARLTON STAND for 2 Seated Together from 1000 to because minimum is 196|||1764675698935
+did not update Newcastle United vs Tottenham Hotspur in section AWAY SECTION for 4 Seated Together from 175.2 to because minimum is 175|||1764675698935
+did not update Liverpool vs Sunderland in section LONGSIDE LOWER for 4 Seated Together from 2000 to because minimum is 800|||1764675698935
+did not update Liverpool vs Sunderland in section LONGSIDE HOSPITALITY for 2 Seated Together from 1000 to because minimum is 500|||1764675698935
+did not update Bournemouth vs Chelsea in section AWAY SECTION for 2 Seated Together from 325 to because minimum is 325|||1764675698935

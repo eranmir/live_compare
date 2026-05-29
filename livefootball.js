@@ -4,7 +4,12 @@ const fs = require("fs");
 const path = require('path');
 const https = require('https');
 const crypto = require('crypto');
+const cheerio = require("cheerio");
 const agent = new https.Agent({keepAlive: false});
+const timeoutMs = 30000;
+const minPrices = JSON.parse(
+    fs.readFileSync("minPrices.json", "utf-8")
+);
 
 const {
     stadiums,
@@ -14,115 +19,187 @@ const {
 
 let requestCounter = 0;
 const bot = new Telegraf("1753359218:AAEEQA45GMMUT0AwoAFXFfjB-vhyZB-qzJc");
-const {liveHeaders, allocationMap, didNotUpdateChatId} = require("./consts");
+const {liveHeaders, allocationMap, didNotUpdateChatId, extractNextAction, LOGIN_STATE_TREE} = require("./consts");
 const {all} = require("axios");
 const metaFilePath = path.join(__dirname, 'notUpdatedMessages_meta.json');
 const filePath = path.join(__dirname, 'notUpdatedMessages.txt');
 const EXPIRY_MINUTES = 60;
 const RESET_INTERVAL_MS = 2 * 24 * 60 * 60 * 1000; // 2 days
+const XLSX = require("xlsx");
+const {quote} = require("telegraf/format");
 
+
+const CHUNK_PATH_RE = /\/_next\/static\/chunks\/[^"'\s]+\.js/g;
+const NAMED_STRING_RE = /"([a-zA-Z_$][\w$]*)"/g;
+const HEX_STRING_RE = /"([a-f0-9]{20,80})"/g;
+const MARKER_RE = /createServerReference|callServer|findSourceMapURL/;
+const WINDOW_BACK = 500;
+
+
+function writeSalesExcelFile(allGames) {
+    const workbook = XLSX.utils.book_new();
+
+    for (const game of allGames) {
+        const sales = game.sales || [];
+
+        // Create rows
+        const rows = sales.map(s => ({
+            category: s.category || "",
+            section: s.section || "",
+            splitAs: s.splitAs || "",
+            seatingArrangement: s.seatingArrangement || "",
+            allocation: s.allocation || "",
+            restrictions: (s.restrictions || []).join(", "),
+            shippingType: s.shippingType || "",
+            quantity: s.quantity || "",
+            sellAmount: s.sellAmount || "",
+            createdOn: s.createdOn || "",
+        }));
+
+        // Headers
+        const headers = [
+            "category",
+            "section",
+            "splitAs",
+            "seatingArrangement",
+            "allocation",
+            "restrictions",
+            "shippingType",
+            "quantity",
+            "sellAmount",
+            "createdOn",
+        ];
+
+        const worksheet = XLSX.utils.json_to_sheet(rows, { header: headers });
+
+        // Excel tab name
+        const sheetName = game.eventSummary.name
+            ? game.eventSummary.name.substring(0, 31)  // Excel allows 31 chars
+            : `${game.eventSummary.name.substring(0,31)}`;
+
+        XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+    }
+
+    // Output path
+    const filePath = path.join(__dirname, "rrz.xlsx");
+
+    // Write file locally
+    XLSX.writeFile(workbook, filePath);
+
+    console.log(`📊 Excel file created: ${filePath}`);
+}
 
 async function login() {
-    const loginPayload = "[{\"email\":\"yuvalgor1357@gmail.com\",\"password\":\"=SPORTivi2024GBP\"}]";
+    const payload = JSON.stringify([
+        {
+            email: "liveeventhospo@gmail.com",
+            password: "Harrykane123"
+        }
+    ]);
 
-    const loginResp = await axios.post(
+    const resp = await axios.post(
         "https://www.liveticketgroup.com/login",
-        loginPayload,
+        payload,
         {
             headers: liveHeaders,
-            maxRedirects: 0,
-            validateStatus: () => true,
-            httpsAgent: agent
+            httpsAgent: agent,
+            timeout: timeoutMs,
+            validateStatus: () => true
         }
     );
 
-    return loginResp.headers["set-cookie"]
-        .map(cookie => cookie.split(';')[0]) // Get only the key=value part
-        .join('; ');
+    const cookies = resp.headers["set-cookie"]
+        ?.map(c => c.split(";")[0])
+        .join("; ");
+
+    //console.log("LOGIN COOKIES:", cookies);
+
+    return cookies;
 }
 
-/*
-async function getAllGames(cookieHeader) {
-    let allGames = await axios.get("https://www.liveticketgroup.com/inventory?pageSize=400", {
-        headers: {
-            ...liveHeaders,
-            Cookie: cookieHeader
-        }
-    });
-    // fix to get all game in all pages
-    allGames = allGames.data.split('"queries\\":[{\\"state\\":{\\"data\\":{\\"items\\":')[1].split(',\\"pageNumber\\":1')[0];
-    allGames = allGames.replace(/\\"/g, '"');
 
-    return JSON.parse(allGames);
+function readSalesExcelFile(filePath) {
+    const workbook = XLSX.readFile(filePath);
+    const games = [];
+
+    for (const sheetName of workbook.SheetNames) {
+        const worksheet = workbook.Sheets[sheetName];
+
+        // Convert rows back to objects
+        const rows = XLSX.utils.sheet_to_json(worksheet, { defval: "" });
+
+        // Rebuild restrictions as array
+        const sales = rows.map(r => ({
+            category: r.category || "",
+            section: r.section || "",
+            splitAs: r.splitAs || "",
+            seatingArrangement: r.seatingArrangement || "",
+            allocation: r.allocation || "",
+            restrictions: (r.restrictions ? r.restrictions.split(",").map(s => s.trim()) : []),
+            shippingType: r.shippingType || "",
+            quantity: r.quantity || "",
+            sellAmount: r.sellAmount || "",
+            createdOn: r.createdOn || "",
+        }));
+
+        games.push({
+            eventSummary: { name: sheetName },
+            sales
+        });
+    }
+
+    return { workbook, games };
 }
-*/
 
-/*
-async function getAllGames(cookieHeader) {
-    const pageSize = 10;
 
-    // Step 1: Fetch page 1 to get totalPages
-    const firstRes = await axios.get(`https://www.liveticketgroup.com/inventory?page=1&pageSize=${pageSize}`, {
+
+async function getAllSalesForMatches(allGames, cookieHeader) {
+    const timeoutMs = 15000;
+
+    const axiosInstance = axios.create({
         headers: {
             ...liveHeaders,
             Cookie: cookieHeader
         },
-        httpsAgent: agent
+        httpsAgent: agent,
+        timeout: timeoutMs,
     });
 
+    // Run all games in parallel
+    const results = await Promise.all(
+        allGames.map(async (game) => {
+            const url = `https://www.liveticketgroup.com/api/market-data/${game.id}/sales?take=1000000`;
 
-    const raw = firstRes.data;
+            try {
+                const resp = await axiosInstance.get(url);
+                const sales = resp?.data || {};
+                const orders = sales.orders || [];
 
-    let chunk;
-    try {
-        chunk = raw.split('"queries\\":[{\\"state\\":{\\"data\\":{\\"items\\":')[1];
-    } catch (e) {
-        throw new Error("Failed to extract initial data block");
-    }
+                // Sort sales by sellAmount ascending
+                orders.sort(
+                    (a, b) => (Number(a.sellAmount) || 0) - (Number(b.sellAmount) || 0)
+                );
 
-    const itemsBlock = chunk.split(',\\"pageNumber\\":1')[0];
-    const totalPagesMatch = chunk.match(/\\"totalPages\\":(\d+)/);
-    const totalPages = totalPagesMatch ? parseInt(totalPagesMatch[1]) : 1;
+                // Attach to game object
+                return {
+                    ...game,
+                    sales: orders,
+                };
 
-    let allItems = JSON.parse(itemsBlock.replace(/\\"/g, '"'));
+            } catch (err) {
+                console.error(`❌ Failed to get sales for match ${game.id}:`, err.message);
 
-    if (totalPages <= 1) return allItems;
+                return {
+                    ...game,
+                    sales: [], // attach empty array on error
+                };
+            }
+        })
+    );
 
-    // Step 2: Generate page requests for 2 to totalPages
-    const pageRequests = [];
-    for (let page = 2; page <= totalPages; page++) {
-        pageRequests.push(
-            axios.get(`https://www.liveticketgroup.com/inventory?page=${page}&pageSize=${pageSize}`, {
-                headers: {
-                    ...liveHeaders,
-                    Cookie: cookieHeader
-                },
-                httpsAgent: agent
-            })
-        );
-    }
-
-    // Step 3: Run all in parallel
-    const responses = await Promise.all(pageRequests);
-
-    // Step 4: Parse and extract items from each
-    for (const res of responses) {
-        try {
-            const data = res.data
-                .split('"queries\\":[{\\"state\\":{\\"data\\":{\\"items\\":')[1]
-                .split(',\\"pageNumber\\":')[0];
-
-            const items = JSON.parse(data.replace(/\\"/g, '"'));
-            allItems.push(...items);
-        } catch (err) {
-            console.warn(res.request.path)
-            console.warn("Failed to parse one of the pages:", err);
-        }
-    }
-
-    return allItems;
+    return results;
 }
-*/
+
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -150,7 +227,7 @@ async function fetchPage(axiosInstance, page, pageSize) {
     return res.data;
 }
 
-async function getAllGames(cookieHeader, {
+async function getAllGames(axiosInstance, {
     pageSize = 10,
     concurrency = 5,
     maxAttempts = 5,
@@ -158,11 +235,6 @@ async function getAllGames(cookieHeader, {
     timeoutMs = 15000,
 } = {}) {
 
-    const axiosInstance = axios.create({
-        headers: { ...liveHeaders, Cookie: cookieHeader },
-        httpsAgent: agent,            // ensure keepAlive: true when you create it
-        timeout: timeoutMs,
-    });
 
     // --- Page 1: discover totalPages + get initial items
     const firstRaw = await fetchPage(axiosInstance, 1, pageSize);
@@ -235,42 +307,42 @@ async function getAllGames(cookieHeader, {
     return allItems;
 }
 
-/*async function getAllOffers(allGames) {
-    const AllOffers = await promisePool(allGames, 5, async ({id, eventSummary, venueSummary}) => {
-        const match = eventSummary.name.trim().toLowerCase().replace(/ /g, '-').replace('-vs-', '-v-');
-        const league = eventSummary.typeName.replace('vs', 'v').trim().replace('& ', '').toLowerCase().replace(/ /g, '-');
-        const stadium = venueSummary.name;
-
-        const offers = await getSingleOffer(id, match, league);
-
-        return {id, match, league, offers, stadium};
-    });
-
-    /!*const AllOffers = await Promise.all(
-        allGames.map(({id, eventSummary, venueSummary}) => {
-            let match = eventSummary.name.trim().toLowerCase().replace(/ /g, '-').replace('-vs-', '-v-');
-            let league = eventSummary.typeName.replace('vs', 'v').trim().replace('& ', '').toLowerCase().replace(/ /g, '-');
-            let stadium = venueSummary.name;
-            return getSingleOffer(id, match, league).then((offers) => ({
-                id,
-                match,
-                league,
-                offers,
-                stadium
-            }));
-        })
-    );*!/
-
-    await sendTelegramMessage('all offers length: ' + AllOffers.length);
-
-    return AllOffers;
-}*/
-
 const chunk = (arr, size) => {
     const out = [];
     for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
     return out;
 };
+async function getAllOffersApi(axiosInstance,allGames) {
+
+
+    // Fetch offers for each game (parallel)
+    const results = await Promise.all(
+        allGames.map(async (game) => {
+            const url = `https://www.liveticketgroup.com/api/market-data/${game.id}/listings`;
+
+            try {
+                const resp = await axiosInstance.get(url);
+                const listings = resp?.data?.listings || []; // ensure array
+
+                return {
+                    ...game,          // keep all original game fields
+                    allOffers: listings
+                };
+
+            } catch (err) {
+                console.error(`❌ Failed to get sales for match ${game.id}:`, err.message);
+
+                return {
+                    ...game,
+                    allOffers: []     // empty on error
+                };
+            }
+        })
+    );
+
+    return results;
+}
+
 async function getAllOffers(allGames) {
     const BATCH_SIZE = 10;
     const BETWEEN_BATCH_SLEEP_MS = 65000; // 1m05s safety buffer
@@ -309,41 +381,6 @@ async function getAllOffers(allGames) {
     return AllOffers;
 }
 
-/*async function getAllOffers(allGames) {
-    const BATCH_SIZE = 5;
-    const BETWEEN_BATCH_SLEEP_MS = 65000; // 1m05s safety buffer
-    const AllOffers = [];
-
-    const batches = chunk(allGames, BATCH_SIZE);
-
-    for (let b = 0; b < batches.length; b++) {
-        const games = batches[b];
-
-        const batchOffers = await Promise.all(
-            games.map(async ({ id, eventSummary, venueSummary }) => {
-                const match = eventSummary.name.trim().toLowerCase().replace(/ /g, '-').replace('-vs-', '-v-');
-                const league = eventSummary.typeName.replace('vs', 'v')
-                    .trim().replace('& ', '').toLowerCase().replace(/ /g, '-');
-                const stadium = venueSummary.name;
-
-                const offers = await getSingleOffer(id, match, league);
-                return { id, match, league, offers, stadium };
-            })
-        );
-
-        AllOffers.push(...batchOffers);
-
-        await sendTelegramMessage(`processed offers: ${AllOffers.length} so far`);
-
-        if (b + 1 < batches.length) {
-            await sleep(BETWEEN_BATCH_SLEEP_MS);
-        }
-    }
-
-    await sendTelegramMessage('all offers length: ' + AllOffers.length);
-    return AllOffers;
-}*/
-
 async function getMyOffersSingleGame(eventId, cookieHeader) {
     return await axios.get(`https://www.liveticketgroup.com/inventory/event/${eventId}`, {
         headers: {
@@ -354,6 +391,73 @@ async function getMyOffersSingleGame(eventId, cookieHeader) {
     });
 }
 
+function mergeMyOfferFields(allGames, myOffersWithFace) {
+    // Build map: gameId → Map(ticketId → fullOfferObject)
+    const offerMap = new Map();
+
+    for (const entry of myOffersWithFace) {
+        const { id, myOffers } = entry;
+
+        const ticketMap = new Map(
+            myOffers.map(o => [o.ticketId, o])
+        );
+
+        offerMap.set(id, ticketMap);
+    }
+
+    // Now merge fields into allGames.myOffers
+    return allGames.map(game => {
+        const gameOfferMap = offerMap.get(game.id) || new Map();
+
+        const updatedMyOffers = game.myOffers.map(o => {
+            const realOffer = gameOfferMap.get(o.ticketId);
+
+            if (!realOffer) return o; // offer not found → return unchanged
+
+            return {
+                ...o,
+                faceAmount: realOffer.faceAmount ?? o.faceAmount,
+                allocationId: realOffer.allocationId ?? o.allocationId,
+                ticketOptions: realOffer.ticketOptions ?? o.ticketOptions,
+                layoutSectionId: realOffer.venueLayoutCategory?.id ?? o.venueLayoutCategoryId
+            };
+        });
+
+        return {
+            ...game,
+            myOffers: updatedMyOffers
+        };
+    });
+}
+
+
+async function separateOffersAPI(allGames, cookieHeader) {
+        allGames = allGames.map(game => {
+        const myOffers = game.allOffers.filter(o => o.currentBroker === true);
+        const theirOffers = game.allOffers.filter(o => !o.currentBroker);
+
+        return {
+            ...game,
+            myOffers,
+            theirOffers
+        };
+    });
+
+    const myOffersWithExtraInfo = await Promise.all(
+        allGames.map(async ({id}) => {
+            const offer = await getMyOffersSingleGame(id, cookieHeader);
+            // fix : make sure i get all offers from game
+            const jsonText = offer.data.split('{\\"data\\":{\\"items\\":')[1].split(',\\"pageNumber\\":1')[0];
+            const parsedOffers = JSON.parse(jsonText.replace(/\\"/g, '"'));
+            return {id, myOffers: parsedOffers}; // or format as needed
+        })
+    );
+
+    allGames = mergeMyOfferFields(allGames, myOffersWithExtraInfo)
+    return allGames;
+}
+
+/*
 async function separateOffers(allTheOffers, cookieHeader) {
 
     const myOffers = await Promise.all(
@@ -411,24 +515,110 @@ function organizeAllOffers(allMatchesOffers) {
     }));
 
     return allMatchesOffers;
+}*/
+
+function organizeAllOffersAPI(allMatchesOffers) {
+    allMatchesOffers.forEach((game) => game.allOffers?.forEach(offer => {
+        offer.customAmount = categorizeSeatingAPI(offer);
+        const restrictions = offer.restrictions || [];
+
+        offer.isRestricted = false;
+        offer.isJuniors = false;
+        offer.isAdultJuniors = false;
+
+        for (const r of restrictions) {
+            const name = r?.name || "";
+
+            // Restricted View
+            if (name === "Restricted View") {
+                offer.isRestricted = true;
+            }
+
+            // Juniors only (Junior present, Adult NOT present)
+            if ((name.includes("Junior") && !name.includes("Adult")) || (name.includes("Young"))) {
+                offer.isJuniors = true;
+            }
+
+            // Adult + Juniors mixed tickets
+            if (name.includes("Junior") && name.includes("Adult")) {
+                offer.isAdultJuniors = true;
+            }
+        }
+    }));
+
+    return allMatchesOffers;
 }
 
 async function getOffersToFix(merged) {
+    let didNotUpdateMessages = [];
+    let offersToFix = [];
+
+    try {
+        for (const currentMatch of merged) {
+
+            // 👉 this already returns myOffers WITH cheapestPrice
+            const updatedMyOffers = findCheapestPrices(
+                currentMatch.myOffers,
+                currentMatch.theirOffers,
+                currentMatch.venueSummary.name
+            );
+
+            // ✅ overwrite original myOffers with enriched version
+
+            for (const off of updatedMyOffers) {
+                try {
+                    if (
+                        off.cheapestPrice !== null &&
+                        Number(off.cheapestPrice.toFixed(2)) !== off.sellAmount
+                    ) {
+                        if (minPrices[off.ticketId] && off.cheapestPrice >= minPrices[off.ticketId]) {
+                            off.matchName = currentMatch.eventSummary.name;
+                            off.matchId = currentMatch.eventSummary.id;
+
+                            offersToFix.push(off);
+                            off.sellAmount = off.cheapestPrice;
+                        } else {
+                            didNotUpdateMessages.push(
+                                `did not update ${currentMatch?.eventSummary.name} in section ${off.categoryName} for ${off.customAmount} from ${off.sellAmount} to ${off.cheapestPrice} because minimum is ${off.faceAmount}`
+                            );
+                        }
+                    }
+
+                } catch (e) {
+                    console.log('error processing offer', e);
+                }
+            }
+
+            currentMatch.myOffers = updatedMyOffers;
+        }
+
+        return {
+            offersToFix,
+            didNotUpdateMessages,
+            merged // ✅ now includes cheapestPrice inside myOffers
+        };
+
+    } catch (error) {
+        console.log(error);
+    }
+}
+
+/*async function getOffersToFix(merged) {
     let myOffers;
     let didNotUpdateMessages = [];
     let offersToFix = [];
     try {
         for (const currentMatch of merged) {
-            myOffers = findCheapestPrices(currentMatch.myOffers, currentMatch.theirOffers, currentMatch.stadium);
+            myOffers = findCheapestPrices(currentMatch.myOffers, currentMatch.theirOffers, currentMatch.venueSummary.name);
             for (const off of myOffers) {
                 try {
-                    if (off.cheapestPrice !== null && Number(off.cheapestPrice.toFixed(2)) !== off.price.gbp) {
+                    if (off.cheapestPrice !== null && Number(off.cheapestPrice.toFixed(2)) !== off.sellAmount) {
                         if (!off.faceAmount || off.cheapestPrice >= off.faceAmount) {
-                            off.matchName = currentMatch.match;
-                            off.matchId = currentMatch.id;
+                            off.matchName = currentMatch.eventSummary.name;
+                            off.matchId = currentMatch.eventSummary.id;
                             offersToFix.push(off)
                         } else if (off.cheapestPrice < off.faceAmount) {
-                            didNotUpdateMessages.push(`did not update ${currentMatch?.match} in section ${off.section} for ${off.customAmount} from ${off.price.gbp} to ${off.cheapestPrice} because minimum is ${off.faceAmount}`);
+                            didNotUpdateMessages.push(`did not update ${currentMatch?.eventSummary.name} in section ${off.categoryName} for ${off.customAmount} from ${off.sellAmount} to ${off.cheapestPrice} because minimum is ${off.faceAmount}`);
                         }
                     }
 
@@ -442,7 +632,7 @@ async function getOffersToFix(merged) {
     } catch (error) {
         console.log(error);
     }
-}
+}*/
 
 function categorizeSeating(offer) {
     const seatingArrangementOption = offer.ticketOptions.find(option => option.type === "SeatingArrangement");
@@ -471,31 +661,49 @@ function categorizeSeating(offer) {
     }
 }
 
+function categorizeSeatingAPI(offer) {
+    let arrangement = offer.seatingArrangement;
+    if (!arrangement) {
+        return "Unknown Configuration"; // No seating arrangement found
+    }
+
+    const maxQuantity = offer.quantity;
+
+    if (maxQuantity >= 5 && arrangement === "All Together") {
+        return "5 Seated Together";
+    } else if (arrangement === "Connecting Seats") {
+        return "Connecting";
+    } else if ((maxQuantity === 4 && (arrangement === "All Together" || arrangement === "Up To 4 Together")) || (maxQuantity > 4 && arrangement === "Up To 4 Together")) {
+        return "4 Seated Together";
+    } else if ((maxQuantity === 3 && (arrangement === "All Together" || arrangement === "Up To 3 Together" || arrangement === "Up To 4 Together")) || (maxQuantity > 3 && arrangement === "Up To 3 Together")) {
+        return "3 Seated Together";
+    } else if ((maxQuantity === 2 && (arrangement === "All Together" || arrangement === "Up To 2 Together" || arrangement === "Up To 3 Together" || arrangement === "Up To 4 Together")) || (maxQuantity > 2 && arrangement === "Up To 2 Together")) {
+        return "2 Seated Together";
+    } else if (maxQuantity === 1 || arrangement === "Single Seat(s)") {
+        return "1 Seated Together";
+    } else {
+        return "Unknown Configuration";
+    }
+}
+
+
 function findCheapestPrices(myOffers, otherOffers, stadium) {
     return myOffers.map(myOffer => {
         const currStadium = stadiums.get(stadium);
-        const mySection = myOffer.section;
         const myCustomAmount = myOffer.customAmount;
-        const myRelevantSeatingCategory = mySection.includes('-')
-            ? mySection.split('-').find(part => isNaN(part.trim())).trim()
-            : mySection.trim();
-        const myRelevantBlock = mySection.indexOf('-') !== -1 ? mySection.split('-')[0].trim() : null
+        const myRelevantSeatingCategory = myOffer.categoryName;
+        const myRelevantBlock = myOffer.sectionName;
         let myCentralLevel = myRelevantBlock !== null ? currStadium?.get(myRelevantBlock) : 100;
         let theirCentralLevel;
         let theirRelevantSeatingCategory
         let theirRelevantBlock;
         let relevantOffers = otherOffers.filter(offer => {
-            theirRelevantSeatingCategory = offer.section.includes('-')
-                ? offer.section.split('-').find(part => isNaN(part.trim())).trim()
-                : offer.section.trim();
-            theirRelevantBlock = offer.section.indexOf('-') !== -1 ? offer.section.split('-')[0].trim() : null;
-            theirCentralLevel = theirRelevantBlock !== null ? currStadium?.get(theirRelevantBlock) : 100;
-
-            if (myCentralLevel === 100 || myCentralLevel >= theirCentralLevel || myCentralLevel === undefined || myCentralLevel === null) {
-                return theirRelevantSeatingCategory.trim() === myRelevantSeatingCategory.trim();
-            }
-
+            theirRelevantSeatingCategory = offer.categoryName;
+            theirRelevantBlock = offer.sectionName;
+            if (myRelevantBlock !== undefined && myRelevantBlock !== theirRelevantBlock)
             return false;
+
+            return theirRelevantSeatingCategory.trim() === myRelevantSeatingCategory.trim();
         });
 
         if (!myOffer.isRestricted) {
@@ -519,9 +727,9 @@ function findCheapestPrices(myOffers, otherOffers, stadium) {
                 case "2 Seated Together":
                     return otherCustomAmount !== "1 Seated Together" && otherCustomAmount !== "Connecting";
                 case "3 Seated Together":
-                    return otherCustomAmount === "3 Seated Together" || otherCustomAmount === "5 Seated Together" || (otherCustomAmount === "4 Seated Together" && offer.quantities.includes(3));
+                    return otherCustomAmount === "3 Seated Together" || otherCustomAmount === "5 Seated Together"; /*|| (otherCustomAmount === "4 Seated Together" && offer.quantities.includes(3)*/
                 case "4 Seated Together":
-                    return otherCustomAmount === "4 Seated Together" || (otherCustomAmount === "5 Seated Together" && offer.quantities.includes(4));
+                    return otherCustomAmount === "4 Seated Together" || (otherCustomAmount === "5 Seated Together" /*&& offer.quantities.includes(4)*/);
                 case "5 Seated Together":
                     return otherCustomAmount === "3 Seated Together" || otherCustomAmount === "5 Seated Together";
                 default:
@@ -529,7 +737,7 @@ function findCheapestPrices(myOffers, otherOffers, stadium) {
             }
         });
 
-        let prices = filteredOffers.map(offer => offer.price.gbp);
+        let prices = filteredOffers.map(offer => offer.sellAmount);
         prices.sort((a, b) => a - b);
 
         // Find the cheapest price among the filtered offers
@@ -554,7 +762,7 @@ function findCheapestPrices(myOffers, otherOffers, stadium) {
                     case "3 Seated Together":
                     case "4 Seated Together":
                     case "5 Seated Together":
-                        return otherCustomAmount !== "1 Seated Together" && otherCustomAmount !== "Connecting";
+                        return otherCustomAmount !== "1 Seated Together" && otherCustomAmount !== "2 Seated Together" && otherCustomAmount !== "Connecting";
                     case "Connecting":
                         return otherCustomAmount !== "1 Seated Together";
                     default:
@@ -562,15 +770,17 @@ function findCheapestPrices(myOffers, otherOffers, stadium) {
                 }
             });
 
-            cheapestPrice = Math.min(...filteredOffers.map(offer => offer.price.gbp));
+            cheapestPrice = Math.min(...filteredOffers.map(offer => offer.sellAmount));
         }
         let newPrice;
-        if ((myOffer.price.gbp < cheapestPrice) && ((cheapestPrice - myOffer.price.gbp < 2) || (myOffer.isRestricted && cheapestPrice - myOffer.price.gbp < 5))) {
-            newPrice = myOffer.price.gbp;
+        if ((myOffer.sellAmount < cheapestPrice) && ((cheapestPrice - myOffer.sellAmount < 2) || (myOffer.isRestricted && cheapestPrice - myOffer.sellAmount < 5))) {
+            newPrice = myOffer.sellAmount;
         } else {
-            let deduction = myOffer.isRestricted ? (Math.random() * (4.5 - 3.5)) + 3.5 : (Math.random() * (1 - 0.01)) + 0.01;
+            let deduction = myOffer.isRestricted
+                ? (Math.random() * (2.5 - 1.5)) + 1.5   // 1.50 → 2.50
+                : (Math.random() * (0.10 - 0.02)) + 0.02; // 0.02 → 0.10
+
             newPrice = cheapestPrice - deduction;
-            newPrice = Math.floor(newPrice * 10) / 10;
         }
 
         return {
@@ -580,25 +790,26 @@ function findCheapestPrices(myOffers, otherOffers, stadium) {
     });
 }
 
+/*
 async function fixPrices(pricesToFix, cookieHeader) {
     let updatedMessages = [];
     await Promise.all(
         pricesToFix.map(async (currentOffer) => {
             try {
-                await axios.put(
+                let m = await axios.put(
                     "https://www.liveticketgroup.com/api/listing/update",
                     {
                         [currentOffer.ticketId]: {
                             sellAmount: currentOffer.cheapestPrice,
                             layoutSectionId: currentOffer.layoutSectionId,
-                            faceAmount: currentOffer.faceAmount,
+                           // faceAmount: currentOffer.faceAmount,
                             allocation: allocationMap[currentOffer.allocationId],
                             ticketOptions: currentOffer.ticketOptions,
                         },
                     },
                     {
                         headers: {
-                            accept: "application/json, text/plain, */*",
+                            accept: "application/json, text/plain, *!/!*",
                             "accept-language": "en-US,en;q=0.9",
                             "content-type": "application/json",
                             cookie: cookieHeader,
@@ -609,10 +820,128 @@ async function fixPrices(pricesToFix, cookieHeader) {
                     }
                 );
 
-                updatedMessages.push(`updated ${currentOffer?.matchName} in section ${currentOffer.section} for ${currentOffer.customAmount} from ${currentOffer.price.gbp} to ${currentOffer.cheapestPrice}`)
+                updatedMessages.push(`updated ${currentOffer?.matchName} in section ${currentOffer.section} for ${currentOffer.customAmount} from ${currentOffer.sellAmount} to ${currentOffer.cheapestPrice}`)
             } catch (err) {
                 updatedMessages.push(`failed to update ${currentOffer.match} in section ${currentOffer.section} for ${currentOffer.customAmount}`)
                 console.error(`Failed to update ticket ${currentOffer.ticketId}:`, err.message);
+            }
+        })
+    );
+
+    return updatedMessages;
+}
+*/
+async function removeNotes(listings, cookieHeader) {
+    let updatedMessages = [];
+
+    // ✅ flatten listings → [{ticketId, eventId}]
+    const tasks = [];
+
+    for (const group of listings) {
+        for (const ticket of group.ticket) {
+            if (ticket.quantity !== 6)
+            tasks.push({
+                ticketId: ticket.id,
+                eventId: group.eventId
+            });
+        }
+    }
+
+    const batchSize = 80;
+
+    for (let i = 0; i < tasks.length; i += batchSize) {
+        const batch = tasks.slice(i, i + batchSize);
+
+        console.log(`🚀 Running batch ${i / batchSize + 1}`);
+
+        await Promise.allSettled(
+            batch.map(async ({ ticketId, eventId }) => {
+                try {
+                    await axios.patch(
+                        `https://www.liveticketgroup.com/api/listing/${ticketId}`,
+                        [
+                            {
+                                op: "replace",
+                                path: "/quantity",
+                                value: 6
+                            }
+                        ],
+                        {
+                            headers: {
+                                "accept": "application/json, text/plain, */*",
+                                "content-type": "application/json",
+                                "cookie": cookieHeader,
+                                "referer": `https://www.liveticketgroup.com/inventory/event/${eventId}/ticket/${ticketId}`
+                            },
+                            httpsAgent: agent
+                        }
+                    );
+
+                    updatedMessages.push(`✅ cleared notes for ticket ${ticketId}`);
+
+                } catch (err) {
+                    updatedMessages.push(`❌ failed ticket ${ticketId}`);
+
+                    console.error(
+                        `Failed ticket ${ticketId}:`,
+                        err.response?.status,
+                        err.response?.data
+                    );
+                }
+            })
+        );
+
+        // ⏳ wait 1 minute between batches
+        if (i + batchSize < tasks.length) {
+            console.log("⏳ Waiting 60 seconds...");
+            await new Promise(res => setTimeout(res, 60000));
+        }
+    }
+
+    console.log("✅ Done removing notes");
+
+    return updatedMessages;
+}
+async function fixPrices(pricesToFix, cookieHeader) {
+    let updatedMessages = [];
+
+    await Promise.all(
+        pricesToFix.map(async (currentOffer) => {
+            try {
+                const res = await axios.patch(
+                    `https://www.liveticketgroup.com/api/listing/${currentOffer.ticketId}`,
+                    [
+                        {
+                            op: "replace",
+                            path: "/sellAmount",
+                            value: currentOffer.cheapestPrice
+                        }
+                    ],
+                    {
+                        headers: {
+                            "accept": "application/json, text/plain, */*",
+                            "content-type": "application/json",
+                            "cookie": cookieHeader,
+                            "referer": `https://www.liveticketgroup.com/inventory/event/${currentOffer.eventId}/ticket/${currentOffer.ticketId}`
+                        },
+                        httpsAgent: agent
+                    }
+                );
+
+                updatedMessages.push(
+                    `✅ updated ${currentOffer?.matchName} in section ${currentOffer.section} (${currentOffer.customAmount}) from ${currentOffer.sellAmount} → ${currentOffer.cheapestPrice}`
+                );
+
+            } catch (err) {
+                updatedMessages.push(
+                    `❌ failed ${currentOffer.matchName} (${currentOffer.ticketId})`
+                );
+
+                console.error(
+                    `Failed to update ticket ${currentOffer.ticketId}:`,
+                    err.response?.status,
+                    err.response?.data
+                );
             }
         })
     );
@@ -801,27 +1130,184 @@ async function sendDidNotUpdateMessages(messages) {
     fs.writeFileSync(filePath, fileContent, 'utf-8');
 }
 
+function mergeApiSalesIntoExcel(apiGames, excelPath) {
+    const { workbook, games: excelGames } = readSalesExcelFile(excelPath);
+
+    for (const apiGame of apiGames) {
+        const apiName = apiGame.eventSummary.name.substring(0, 31);
+
+        // Find matching sheet
+        const excelGame = excelGames.find(g => g.eventSummary.name === apiName);
+        if (!excelGame) {
+            console.warn(`⚠ Sheet for '${apiName}' not found — skipping`);
+            continue;
+        }
+
+        const existingSales = excelGame.sales;
+        const newSales = apiGame.sales || [];
+        let kk = 0;
+
+        // Merge unique sales only
+        for (const sale of newSales) {
+            const exists = existingSales.some(s =>
+                s.category === sale.category &&
+                Number(s.sellAmount) === Number(s.sellAmount) &&
+                s.createdOn === sale.createdOn
+            );
+
+            if (!exists) {
+                existingSales.push({
+                    ...sale,
+                    restrictions: sale.restrictions || []
+                });
+                console.log(`➕ Added sale to ${apiName}:`, sale.sellAmount);
+            } else {
+                console.log(kk)
+                console.log(`⏭ Already exists, skipping sale in ${apiName}`);
+            }
+            kk++
+        }
+
+        // Rewrite sheet
+        const updatedRows = existingSales.map(s => ({
+            category: s.category,
+            section: s.section || "",
+            splitAs: s.splitAs,
+            seatingArrangement: s.seatingArrangement,
+            allocation: s.allocation,
+            restrictions: s.restrictions.join(", "),
+            shippingType: s.shippingType,
+            quantity: s.quantity,
+            sellAmount: s.sellAmount,
+            createdOn: s.createdOn
+        }));
+
+        const worksheet = XLSX.utils.json_to_sheet(updatedRows);
+        workbook.Sheets[apiName] = worksheet;
+    }
+
+    // Finally save the updated file
+    XLSX.writeFile(workbook, excelPath);
+
+    console.log("✅ Excel file updated successfully:", excelPath);
+}
+
+
+function saveListingsToFile(data) {
+    try {
+        fs.writeFileSync(
+            "listings.json",
+            JSON.stringify(data, null, 2), // pretty JSON
+            "utf-8"
+        );
+        console.log("✅ listings.json saved");
+    } catch (err) {
+        console.error("❌ Failed to write file:", err);
+    }
+}
+
+async function getOrder(axiosInstance, id) {
+    try {
+        const res = await axiosInstance.get(
+            `https://www.liveticketgroup.com/orders/${id}`,
+            {
+                headers: {
+                    "accept": "text/html",
+                    "referer": "https://www.liveticketgroup.com/orders"
+                }
+            }
+        );
+
+        const html = res.data;
+
+        // 👉 isolate buyer section
+        const buyerStart = html.indexOf('buyer');
+        if (buyerStart === -1) return null;
+
+        const buyerSlice = html.substring(buyerStart, buyerStart + 2000); // enough length
+
+        // helper to extract value after key
+        function extract(key) {
+            const keyIndex = buyerSlice.indexOf(`"${key}`);
+            if (keyIndex === -1) return null;
+
+            const start = keyIndex + key.length + 6;
+            const end = buyerSlice.indexOf(',', start);
+
+            return buyerSlice.substring(start, end - 2);
+        }
+
+        const fullName = extract("fullName");
+        const phone = extract("mobile");
+
+        return {
+            fullName,
+            phone,
+        };
+
+    } catch (err) {
+        console.error(
+            `❌ Failed to fetch order ${id}:`,
+            err.response?.status,
+            err.response?.data || err.message
+        );
+        return null;
+    }
+}
+
 (async () => {
     try {
-        await sendTelegramMessage("start");
-        const cookieHeader = await login();
-        let allGames = await getAllGames(cookieHeader);
-        allGames.splice(20)
-       // allGames.splice(100);
-        let allOffers = await getAllOffers(allGames);
-        allOffers = organizeAllOffers(allOffers);
+        const res = await extractNextAction({
+            origin: 'https://www.liveticketgroup.com',
+            pagePath: '/login',
+            actionName: 'login',
+            stateTree: LOGIN_STATE_TREE
+        });
 
-        let merged = await separateOffers(allOffers, cookieHeader);
-        const {offersToFix, didNotUpdateMessages} = await getOffersToFix(merged);
-        const updatedOffers = await fixPrices(offersToFix, cookieHeader);
-        for (let updatedOffer of updatedOffers) {
+      //  console.log(JSON.stringify(res, null, 2));
+        await sendTelegramMessage("start");
+        liveHeaders["next-action"] = res.nextAction;
+        liveHeaders["next-router-state-tree"]= res.nextRouterStateTree;
+        const cookieHeader = await login();
+        const axiosInstance = axios.create({
+            headers: { ...liveHeaders, Cookie: cookieHeader },
+            httpsAgent: agent,            // ensure keepAlive: true when you create it
+            timeout: timeoutMs,
+        });
+
+       // let order = await getOrder(axiosInstance, 1808153)
+        let allGames = await getAllGames(axiosInstance);
+        /*allGames = await getAllSalesForMatches(allGames, cookieHeader);
+        await mergeApiSalesIntoExcel(allGames, "yyy.xlsx");*/
+       // allGames.splice(100);
+        allGames = await getAllOffersApi(axiosInstance,allGames);
+       // let allOffers = await getAllOffers(allGames);
+        //allOffers = organizeAllOffers(allOffers);
+        allGames = organizeAllOffersAPI(allGames);
+
+        //let merged = await separateOffers(allOffers, cookieHeader);
+        let merged = await separateOffersAPI(allGames, cookieHeader);
+        let ids = [];
+        merged.forEach((x) => {
+          ids = ids.concat({ticket: x.myOffers.map((y)=> { return {id:y.ticketId, quantity: y.quantity}}), eventId:  x.eventSummary.id})
+        })
+        await removeNotes(ids, cookieHeader)
+        const result = await getOffersToFix(merged);
+
+        const offersToFix = result.offersToFix;
+        const updatedMerged = result.merged;
+        updatedMerged.map((x) => x.allOffers = []);
+        updatedMerged.map((x) => x.theirOffers = []);
+        await fixPrices(offersToFix, cookieHeader);
+        saveListingsToFile(updatedMerged)
+        /*for (let updatedOffer of updatedOffers) {
             await sendTelegramMessage(updatedOffer)
             await new Promise((res) => setTimeout(() => res(true), 1000));
         }
 
         await sendDidNotUpdateMessages(didNotUpdateMessages);
         console.log('request counter')
-        console.log(requestCounter)
+        console.log(requestCounter)*/
         console.log('finish')
         await sendTelegramMessage("finish");
 
